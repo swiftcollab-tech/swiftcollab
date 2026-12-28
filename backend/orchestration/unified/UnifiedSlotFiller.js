@@ -1203,6 +1203,12 @@ ${JSON.stringify(this._buildToolsToExecute(session), null, 2)}
         usePreviousOutput: !!t.usePreviousOutput,
         injectFrom: t.injectFrom && typeof t.injectFrom === 'object' ? { ...t.injectFrom } : null,
         fanOut: t.fanOut && typeof t.fanOut === 'object' ? { ...t.fanOut } : null,
+        forEach: t.forEach || t.foreach || t.loop || null,
+        mapping: t.mapping && typeof t.mapping === 'object' ? { ...t.mapping } : null,
+        condition: t.condition || t.when || null,
+        schedule: t.schedule && typeof t.schedule === 'object' ? { ...t.schedule } : null,
+        retry: t.retry && typeof t.retry === 'object' ? { ...t.retry } : null,
+        approval: t.approval ?? t.requiresApproval ?? null,
       }));
   }
 
@@ -1794,9 +1800,15 @@ ${JSON.stringify(this._buildToolsToExecute(session), null, 2)}
           params,
           dependsOn,
           usePreviousOutput,
-          injectFrom,
-          fanOut,
-        };
+        injectFrom,
+        fanOut,
+        forEach: !isString ? (t?.forEach || t?.foreach || t?.loop || null) : null,
+        mapping: !isString && t?.mapping && typeof t.mapping === 'object' ? { ...t.mapping } : null,
+        condition: !isString ? (t?.condition || t?.when || null) : null,
+        schedule: !isString && t?.schedule && typeof t.schedule === 'object' ? { ...t.schedule } : null,
+        retry: !isString && t?.retry && typeof t.retry === 'object' ? { ...t.retry } : null,
+        approval: !isString ? (t?.approval ?? t?.requiresApproval ?? null) : null,
+      };
       })
       .filter((t) => t.name);
   }

@@ -25,6 +25,7 @@ const { v4: uuidv4 } = require("uuid");
 const crypto = require("crypto");
 
 const { FrappeService, FRAPPE_ACTION_NAMES } = require("../integrations/frappe");
+const { compileWorkflowPlan } = require('./core/WorkflowPlan');
 
 // Temporal client (lazy-loaded to avoid startup errors if Temporal is not available)
 let temporalClient = null;
@@ -657,7 +658,17 @@ class ExecutorV2 {
    */
   async executeToolChain({ tools, userId, entityId, conversationId, options = {}, onProgress = null, resumeFrom = null }) {
     if (!Array.isArray(tools) || tools.length === 0) throw new Error("tools[] required");
-    const steps = this._toolChainToSteps(tools);
+    const workflowPlan = compileWorkflowPlan({
+      id: options.planId || null,
+      goal: options.intent || 'TOOL_CHAIN',
+      actions: tools,
+    }, { maxActions: this.config.maxExecutionSteps });
+    const steps = this._toolChainToSteps(workflowPlan.actions.map(action => ({
+      ...action,
+      name: action.name || action.tool,
+      action: action.tool,
+      composio_action: action.tool,
+    })));
     const plan = {
       id: options.planId || uuidv4(),
       intent: "TOOL_CHAIN",
@@ -803,6 +814,7 @@ class ExecutorV2 {
         phase: s.phase || null,
         injectFrom: s.injectFrom || null,
         fanOut: s.fanOut || null,
+        condition: s.condition || s.when || null,
         metadata: s.metadata || {},
         sessionId: s.sessionId || null,
       });
@@ -838,6 +850,26 @@ class ExecutorV2 {
 
       const params = t.params && typeof t.params === "object" ? t.params : {};
       const dependsOn = Array.isArray(t.dependsOn) ? t.dependsOn.slice() : [];
+      const genericForEach = t.forEach && typeof t.forEach === 'object' ? t.forEach : null;
+      const genericMapping = t.mapping && typeof t.mapping === 'object' ? t.mapping : null;
+      const normalizedFanOut = t.fanOut && typeof t.fanOut === 'object'
+        ? { ...t.fanOut }
+        : genericForEach?.sourceTaskId && genericForEach?.targetParam
+          ? {
+            sourceTaskId: genericForEach.sourceTaskId,
+            targetParam: genericForEach.targetParam,
+            valueType: genericForEach.valueType || 'string',
+            maxItems: genericForEach.maxItems || 100,
+            deduplicate: genericForEach.deduplicate !== false,
+          }
+          : null;
+      if (normalizedFanOut?.sourceTaskId && !dependsOn.includes(normalizedFanOut.sourceTaskId)) {
+        dependsOn.push(normalizedFanOut.sourceTaskId);
+      }
+      if (normalizedFanOut && t.schedule) {
+        const interval = t.schedule.intervalMinutes ?? t.schedule.slotIntervalMinutes;
+        if (interval !== undefined) normalizedFanOut.intervalMinutes = Number(interval);
+      }
 
       // Best-effort ordering for toolchain:
       // - if injection sentinel used, enforce dependency on previous step
@@ -861,11 +893,12 @@ class ExecutorV2 {
         action,
         params,
         dependsOn,
-        injectFrom: t.injectFrom && typeof t.injectFrom === "object" ? { ...t.injectFrom } : null,
-        fanOut: t.fanOut && typeof t.fanOut === "object" ? { ...t.fanOut } : null,
+        injectFrom: genericMapping || (t.injectFrom && typeof t.injectFrom === "object" ? { ...t.injectFrom } : null),
+        fanOut: normalizedFanOut,
+        condition: t.condition || t.when || null,
         // Only assign parallelGroup to tasks that don't depend on previous results
         parallelGroup: hasDepOrNeedsData ? null : groupIdBySequence.get(seq),
-        retryConfig: { maxRetries: 3, backoffMs: 1000 },
+        retryConfig: t.retryConfig || t.retry || { maxRetries: 3, backoffMs: 1000 },
         metadata: { sequence: seq, toolName: t.name || null, usePreviousOutput: needsPreviousOutput },
       });
     }
@@ -1179,11 +1212,52 @@ class ExecutorV2 {
       };
     }
 
+    if (step.condition && !this._evaluateWorkflowCondition(step.condition, previousResults)) {
+      return {
+        stepId: step.id,
+        type: step.type,
+        action: step.action,
+        success: true,
+        status: "skipped",
+        skippedByCondition: true,
+        error: null,
+        duration: 0,
+      };
+    }
+
     if (step.fanOut) {
       return this._executeFanOutStep(step, previousResults, entityId, userId, plan, options);
     }
 
     return this._executeStepWithRetry(step, previousResults, entityId, userId, plan, options);
+  }
+
+  _evaluateWorkflowCondition(condition, previousResults = {}) {
+    if (!condition) return true;
+    if (typeof condition === 'boolean') return condition;
+    if (typeof condition === 'object') {
+      const sourceId = condition.sourceTaskId || condition.stepId || condition.from;
+      const source = sourceId ? previousResults[sourceId] : null;
+      if (condition.exists !== undefined) return (source !== undefined) === Boolean(condition.exists);
+      if (!source) return false;
+      let value = source.data;
+      for (const part of String(condition.path || '').split('.').filter(Boolean)) value = value?.[part];
+      if (condition.equals !== undefined) return value === condition.equals;
+      if (condition.notEquals !== undefined) return value !== condition.notEquals;
+      if (condition.truthy !== undefined) return Boolean(value) === Boolean(condition.truthy);
+      return Boolean(value);
+    }
+    const expression = String(condition).trim();
+    const match = expression.match(/^([\w-]+)(?:\.([\w.-]+))?\s*(==|!=|exists|truthy)\s*(.*)$/i);
+    if (!match) return true;
+    const source = previousResults[match[1]];
+    let value = source?.data;
+    for (const part of String(match[2] || '').split('.').filter(Boolean)) value = value?.[part];
+    const operator = match[3].toLowerCase();
+    const expected = String(match[4] || '').trim().replace(/^['"]|['"]$/g, '');
+    if (operator === 'exists') return value !== undefined && value !== null;
+    if (operator === 'truthy') return Boolean(value);
+    return operator === '==' ? String(value) === expected : String(value) !== expected;
   }
 
   async _executeFanOutStep(step, previousResults, entityId, userId, plan, options) {
@@ -1228,11 +1302,22 @@ class ExecutorV2 {
     // Execute separately so recipients are never exposed to one another and
     // each side effect receives its own semantic idempotency key.
     const itemResults = [];
-    for (const value of unique) {
+    for (const [index, value] of unique.entries()) {
+      const fanOutValue = this._materializeFanOutValue(value, spec, index, unique.length);
+      const childParams = this._applyFanOutScheduleOffset(
+        this._materializeFanOutTemplates(
+          { ...(step.params || {}), [spec.targetParam]: fanOutValue },
+          value,
+          index,
+          unique.length
+        ),
+        spec,
+        index
+      );
       const child = {
         ...step,
         fanOut: null,
-        params: { ...(step.params || {}), [spec.targetParam]: value },
+        params: childParams,
         idempotencyKey: null,
       };
       itemResults.push(await this._executeStepWithRetry(child, previousResults, entityId, userId, plan, options));
@@ -1258,7 +1343,7 @@ class ExecutorV2 {
     const visit = value => {
       if (visited++ > 10000 || value === null || value === undefined) return;
       if (typeof value === "string") {
-        if (valueType === "email") {
+        if (valueType === "email" || valueType === "email_object") {
           found.push(...(value.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) || []).map(email => email.toLowerCase()));
         } else if (value.trim()) {
           found.push(value.trim());
@@ -1272,6 +1357,52 @@ class ExecutorV2 {
     };
     visit(payload);
     return found;
+  }
+
+  _materializeFanOutValue(value, spec = {}, index = 0, total = 0) {
+    const target = String(spec.targetParam || '').toLowerCase();
+    if (spec.itemTemplate && typeof spec.itemTemplate === 'object') {
+      return mapObjectDeep(spec.itemTemplate, item => {
+        if (item === '{{value}}' || item === '__FANOUT_VALUE__') return value;
+        if (item === '{{index}}') return index;
+        if (item === '{{total}}') return total;
+        return item;
+      });
+    }
+    // Google Calendar/Zoom-style attendee fields generally expect objects,
+    // while Gmail recipient fields generally expect a plain address. Keep the
+    // conversion generic and driven by the target schema contract.
+    if (spec.valueType === 'email_object' || /^(attendees|invitees|participants|guests)$/.test(target)) {
+      return [{ email: value }];
+    }
+    return value;
+  }
+
+  _materializeFanOutTemplates(params, value, index, total) {
+    return mapObjectDeep(params, item => {
+      if (typeof item !== 'string') return item;
+      const exact = item.trim().match(/^\{\{\s*(?:item(?:\.[^}]+)?|value)\s*\}\}$/i);
+      if (exact) return value;
+      return item
+        .replace(/\{\{\s*(?:item(?:\.[^}]+)?|value)\s*\}\}/gi, String(value))
+        .replace(/\{\{\s*index\s*\}\}/gi, String(index))
+        .replace(/\{\{\s*total\s*\}\}/gi, String(total));
+    });
+  }
+
+  _applyFanOutScheduleOffset(params, spec = {}, index = 0) {
+    const intervalMinutes = Number(spec.intervalMinutes ?? spec.slotIntervalMinutes);
+    if (!Number.isFinite(intervalMinutes) || intervalMinutes === 0 || index === 0) return params;
+
+    const out = { ...params };
+    const offsetMs = index * intervalMinutes * 60 * 1000;
+    for (const field of ['start_datetime', 'end_datetime', 'start', 'end', 'startTime', 'endTime']) {
+      if (!out[field] || typeof out[field] !== 'string') continue;
+      const parsed = Date.parse(out[field]);
+      if (!Number.isFinite(parsed)) continue;
+      out[field] = new Date(parsed + offsetMs).toISOString();
+    }
+    return out;
   }
 
   async _executeStepWithRetry(step, previousResults, entityId, userId, plan, options) {

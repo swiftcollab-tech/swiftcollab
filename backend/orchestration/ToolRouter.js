@@ -19,6 +19,8 @@
  * new ToolRouter({ composioToolSet, callGemini, frappeService?, query?, options? })
  */
 
+const { normalizeWorkflowPlan, validateWorkflowPlan } = require('./core/WorkflowPlan');
+
 class ToolRouter {
   constructor({ composioToolSet, connectorService = null, callGemini, frappeService = null, query = null, options = {} }) {
     if (!composioToolSet) throw new Error("composioToolSet required");
@@ -591,6 +593,15 @@ class ToolRouter {
       ),
     };
 
+    const workflowPlan = normalizeWorkflowPlan({ goal: message, actions: validation.tools });
+    const workflowValidation = validateWorkflowPlan(workflowPlan);
+    if (workflowValidation.valid) {
+      result.workflowPlan = workflowPlan;
+    } else {
+      result.workflowPlan = null;
+      console.warn('[ToolRouter] Workflow plan validation warnings:', workflowValidation.errors);
+    }
+
     // Enhance clarification with preflight options
     if (result.needsMoreInfo) {
       result.clarificationQuestion = this._buildClarificationQuestion(
@@ -921,8 +932,10 @@ Choose only connected names. Include EVERY app needed for every requested action
     const coveredByToolkit = new Map();
     const readRequestedByToolkit = new Set();
     const toolkits = [...new Set(availableTools.map(tool => tool.toolkit).filter(Boolean))];
+    // Keep "and then <action>" as a new clause so completeness recovery can
+    // restore every requested action when a smaller model returns only one.
     const clauses = text
-      .split(/\s*(?:,\s*and\b|;|\band\s+also\b|\band\s+(?=(?:send|schedule|create|add|append|update|edit|delete|remove|post|comment|write)\b))\s*/i)
+      .split(/\s*(?:,\s*(?:and\s+)?(?=(?:send|schedule|create|add|append|update|edit|delete|remove|post|comment|write|read|list|find|search|check)\b)|;|\band\s+also\b|\band\s+(?:then\s+)?(?=(?:send|schedule|create|add|append|update|edit|delete|remove|post|comment|write|read|list|find|search|check)\b))\s*/i)
       .map(clause => clause.trim())
       .filter(Boolean);
 
@@ -1181,7 +1194,7 @@ Choose only connected names. Include EVERY app needed for every requested action
       const properties = schema?.properties || {};
       const required = new Set(schema?.required || []);
       const targetParam = Object.keys(properties).find(field =>
-        required.has(field) && /^(?:to|recipient|recipients|recipient_email)$/i.test(field)
+        required.has(field) && /^(?:to|recipient|recipients|recipient_email|attendees|invitees|participants|guests|guest_email)$/i.test(field)
       );
       if (!targetParam) return tool;
       const source = producers
@@ -1210,7 +1223,10 @@ Choose only connected names. Include EVERY app needed for every requested action
         fanOut: {
           sourceTaskId: source.id,
           targetParam,
-          valueType: 'email',
+          valueType: /^(?:attendees|invitees|participants|guests)$/i.test(targetParam) ? 'email_object' : 'email',
+          itemTemplate: /^(?:attendees|invitees|participants|guests)$/i.test(targetParam)
+            ? { email: '{{value}}' }
+            : null,
           deduplicate: true,
           maxItems: 100,
         },
@@ -2844,9 +2860,13 @@ If none matches, select chat_response. Return JSON only:
 
     selectedTools = selectedTools
       .map((tool, index) => ({
+        id: tool.id || null,
         name: String(tool.name || '').trim(),
         sequence: Number.isFinite(tool.sequence) ? tool.sequence : index + 1,
         usePreviousOutput: Boolean(tool.usePreviousOutput),
+        dependsOn: Array.isArray(tool.dependsOn) ? tool.dependsOn.slice() : [],
+        injectFrom: tool.injectFrom && typeof tool.injectFrom === 'object' ? { ...tool.injectFrom } : null,
+        fanOut: tool.fanOut && typeof tool.fanOut === 'object' ? { ...tool.fanOut } : null,
       }))
       .filter(tool => tool.name)
       .sort((a, b) => a.sequence - b.sequence);
@@ -3061,9 +3081,19 @@ OUTPUT JSON:
 
     selectedTools = selectedTools
       .map((t, i) => ({
+        id: t.id || null,
         name: String(t.name || "").trim(),
         sequence: Number.isFinite(t.sequence) ? t.sequence : i + 1,
         usePreviousOutput: !!t.usePreviousOutput,
+        dependsOn: Array.isArray(t.dependsOn) ? t.dependsOn.slice() : [],
+        injectFrom: t.injectFrom && typeof t.injectFrom === 'object' ? { ...t.injectFrom } : null,
+        fanOut: t.fanOut && typeof t.fanOut === 'object' ? { ...t.fanOut } : null,
+        forEach: t.forEach || t.foreach || t.loop || null,
+        mapping: t.mapping && typeof t.mapping === 'object' ? { ...t.mapping } : null,
+        condition: t.condition || t.when || null,
+        schedule: t.schedule && typeof t.schedule === 'object' ? { ...t.schedule } : null,
+        retry: t.retry && typeof t.retry === 'object' ? { ...t.retry } : null,
+        approval: t.approval ?? t.requiresApproval ?? null,
       }))
       .filter((t) => t.name);
 
@@ -3235,6 +3265,13 @@ CHAINING RULES:
 - If a tool has usePreviousOutput=true, you MUST set the content field (body, text, description, message) to "__INJECT__".
 - The content field will be automatically populated with formatted data from the previous action.
 
+GENERIC WORKFLOW PLAN CONTRACT:
+- For every repeated operation, use forEach with sourceTaskId/source and targetParam.
+- Use mapping to bind previous results to parameters; do not place prose URLs or instructions into typed fields.
+- If the user requests an interval, preserve it as schedule.intervalMinutes (for example, "30 minute interval" -> 30).
+- Use condition for result-dependent actions and retry for bounded retry settings.
+- Treat these as declarative metadata; SwiftCollab executes them generically.
+
 CRITICAL - DO NOT INVENT VALUES:
 - NEVER make up project_key, issue_key, board_id, channel_id, or any identifier
 - NEVER invent email addresses - only use emails explicitly provided in the user's message
@@ -3258,8 +3295,8 @@ CALENDAR EVENT RULES:
 OUTPUT JSON ONLY:
 {
   "tools": [
-    { "name": "EXACT_TOOL_NAME", "sequence": 1, "params": { } },
-    { "name": "EXACT_TOOL_NAME", "sequence": 2, "usePreviousOutput": true, "params": { "body": "__INJECT__" } }
+    { "id": "read_contacts", "name": "EXACT_TOOL_NAME", "sequence": 1, "dependsOn": [], "params": { } },
+    { "id": "send_message", "name": "EXACT_TOOL_NAME", "sequence": 2, "dependsOn": ["read_contacts"], "usePreviousOutput": true, "fanOut": { "sourceTaskId": "read_contacts", "targetParam": "to", "valueType": "email" }, "params": { "body": "__INJECT__" } }
   ],
   "chatResponse": null
 }`;
@@ -3271,10 +3308,14 @@ OUTPUT JSON ONLY:
 
     tools = tools
       .map((t, i) => ({
+        id: t.id || null,
         name: String(t.name || "").trim(),
         sequence: Number.isFinite(t.sequence) ? t.sequence : i + 1,
         params: t.params && typeof t.params === "object" ? t.params : {},
         usePreviousOutput: !!t.usePreviousOutput,
+        dependsOn: Array.isArray(t.dependsOn) ? t.dependsOn.slice() : [],
+        injectFrom: t.injectFrom && typeof t.injectFrom === 'object' ? { ...t.injectFrom } : null,
+        fanOut: t.fanOut && typeof t.fanOut === 'object' ? { ...t.fanOut } : null,
       }))
       .filter((t) => t.name);
 
@@ -3299,6 +3340,7 @@ OUTPUT JSON ONLY:
 
     const seqByName = new Map(stageA.selectedTools.map((t) => [t.name, t.sequence]));
     const uPByName = new Map(stageA.selectedTools.map((t) => [t.name, t.usePreviousOutput]));
+    const metadataByName = new Map(stageA.selectedTools.map((t) => [t.name, t]));
 
     const produced = new Set(tools.map((t) => t.name));
     for (const st of stageA.selectedTools) {
@@ -3308,6 +3350,9 @@ OUTPUT JSON ONLY:
           sequence: seqByName.get(st.name) || tools.length + 1,
           params: {},
           usePreviousOutput: uPByName.get(st.name) || false,
+          dependsOn: Array.isArray(st.dependsOn) ? st.dependsOn.slice() : [],
+          injectFrom: st.injectFrom && typeof st.injectFrom === 'object' ? { ...st.injectFrom } : null,
+          fanOut: st.fanOut && typeof st.fanOut === 'object' ? { ...st.fanOut } : null,
         });
       }
     }
@@ -3316,6 +3361,17 @@ OUTPUT JSON ONLY:
       ...t,
       sequence: seqByName.get(t.name) ?? t.sequence,
       usePreviousOutput: t.usePreviousOutput || uPByName.get(t.name) || false,
+      dependsOn: Array.isArray(t.dependsOn) && t.dependsOn.length
+        ? [...new Set(t.dependsOn)]
+        : (metadataByName.get(t.name)?.dependsOn || []),
+      injectFrom: t.injectFrom || metadataByName.get(t.name)?.injectFrom || null,
+      fanOut: t.fanOut || metadataByName.get(t.name)?.fanOut || null,
+      forEach: t.forEach || metadataByName.get(t.name)?.forEach || null,
+      mapping: t.mapping || metadataByName.get(t.name)?.mapping || null,
+      condition: t.condition || metadataByName.get(t.name)?.condition || null,
+      schedule: t.schedule || metadataByName.get(t.name)?.schedule || null,
+      retry: t.retry || metadataByName.get(t.name)?.retry || null,
+      approval: t.approval ?? metadataByName.get(t.name)?.approval ?? null,
     }));
 
     // Do not let an LLM translate "me" into SwiftCollab's internal user UUID.
@@ -3748,6 +3804,12 @@ OUTPUT JSON ONLY:
         usePreviousOutput: !!t.usePreviousOutput,
         injectFrom: t.injectFrom && typeof t.injectFrom === 'object' ? { ...t.injectFrom } : null,
         fanOut: t.fanOut && typeof t.fanOut === 'object' ? { ...t.fanOut } : null,
+        forEach: t.forEach || t.foreach || t.loop || null,
+        mapping: t.mapping && typeof t.mapping === 'object' ? { ...t.mapping } : null,
+        condition: t.condition || t.when || null,
+        schedule: t.schedule && typeof t.schedule === 'object' ? { ...t.schedule } : null,
+        retry: t.retry && typeof t.retry === 'object' ? { ...t.retry } : null,
+        approval: t.approval ?? t.requiresApproval ?? null,
       };
 
       if (!schema) return out;

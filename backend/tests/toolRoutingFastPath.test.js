@@ -449,6 +449,46 @@ test('planner completeness restores every explicit action omitted by a small mod
   ]));
 });
 
+test('parameter planning preserves dependency and fan-out metadata from the planner', async () => {
+  const router = Object.create(ToolRouter.prototype);
+  router.USER_TIMEZONE = 'UTC';
+  router._parseJson = ToolRouter.prototype._parseJson;
+  router._nowContext = ToolRouter.prototype._nowContext;
+  router._formatContextForPrompt = () => '';
+  router._inferToolkit = ToolRouter.prototype._inferToolkit;
+  router.callGemini = async () => JSON.stringify({
+    tools: [
+      { id: 'read_contacts', name: 'GOOGLESHEETS_GET_VALUES', sequence: 1, params: { range: 'Sheet1' } },
+      {
+        id: 'send_email',
+        name: 'GMAIL_SEND_EMAIL',
+        sequence: 2,
+        dependsOn: ['read_contacts'],
+        usePreviousOutput: true,
+        fanOut: { sourceTaskId: 'read_contacts', targetParam: 'to', valueType: 'email' },
+        params: { body: '__INJECT__' },
+      },
+    ],
+  });
+  const selectedSchemas = new Map([
+    ['GOOGLESHEETS_GET_VALUES', { name: 'GOOGLESHEETS_GET_VALUES', parameters: { properties: { range: { type: 'string' } }, required: [] } }],
+    ['GMAIL_SEND_EMAIL', { name: 'GMAIL_SEND_EMAIL', parameters: { properties: { to: { type: 'string' }, body: { type: 'string' } }, required: ['to', 'body'] } }],
+  ]);
+  const result = await router._stageB_extractParams({
+    message: 'read contacts then email them',
+    selectedSchemas,
+    stageA: { selectedTools: [
+      { id: 'read_contacts', name: 'GOOGLESHEETS_GET_VALUES', sequence: 1 },
+      { id: 'send_email', name: 'GMAIL_SEND_EMAIL', sequence: 2 },
+    ] },
+    context: {},
+  });
+  const email = result.tools.find(tool => tool.name === 'GMAIL_SEND_EMAIL');
+  assert.deepEqual(email.dependsOn, ['read_contacts']);
+  assert.equal(email.fanOut.targetParam, 'to');
+  assert.equal(email.usePreviousOutput, true);
+});
+
 test('indirect recipient data restores a read step and creates typed fan-out', () => {
   const router = Object.create(ToolRouter.prototype);
   router._toolkitSearchTerms = ToolRouter.prototype._toolkitSearchTerms;
