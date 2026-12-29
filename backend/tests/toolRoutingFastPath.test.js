@@ -536,6 +536,30 @@ test('indirect recipient data restores a read step and creates typed fan-out', (
   assert.deepEqual(mail.dependsOn, ['sheet']);
 });
 
+test('optional Calendar attendees become a fan-out target when the request says for all contacts', () => {
+  const router = Object.create(ToolRouter.prototype);
+  const schemas = new Map([
+    ['GOOGLESHEETS_GET_VALUES', {
+      description: 'Read values from a Google Sheet',
+      parameters: { properties: { spreadsheet_id: { type: 'string' }, range: { type: 'string' } }, required: ['spreadsheet_id', 'range'] },
+    }],
+    ['GOOGLECALENDAR_CREATE_EVENT', {
+      parameters: {
+        properties: { summary: { type: 'string' }, start: { type: 'string' }, end: { type: 'string' }, attendees: { type: 'array' } },
+        required: ['summary', 'start', 'end'],
+      },
+    }],
+  ]);
+  const result = router._planIndirectFanOut([
+    { id: 'sheet', name: 'GOOGLESHEETS_GET_VALUES', sequence: 1, params: { spreadsheet_id: 'sheet-1', range: 'A:A' } },
+    { id: 'calendar', name: 'GOOGLECALENDAR_CREATE_EVENT', sequence: 2, params: { summary: 'Meet', start: '2026-12-29T12:00:00+05:30', end: '2026-12-29T12:30:00+05:30' } },
+  ], schemas, 'read all emails from the spreadsheet and schedule a Google Meet for them');
+  const calendar = result.find(tool => tool.id === 'calendar');
+  assert.equal(calendar.fanOut.sourceTaskId, 'sheet');
+  assert.equal(calendar.fanOut.targetParam, 'attendees');
+  assert.equal(calendar.fanOut.valueType, 'email');
+});
+
 test('typed recipient validation rejects instructions when no fan-out exists', () => {
   const router = Object.create(ToolRouter.prototype);
   router._findDateTimeMissingTimezone = () => [];

@@ -1287,9 +1287,14 @@ Choose only connected names. Include EVERY app needed for every requested action
       const schema = selectedSchemas.get(tool.name)?.parameters;
       const properties = schema?.properties || {};
       const required = new Set(schema?.required || []);
-      const targetParam = Object.keys(properties).find(field =>
-        required.has(field) && /^(?:to|recipient|recipients|recipient_email|attendees|invitees|participants|guests|guest_email)$/i.test(field)
-      );
+      const targetParam = Object.keys(properties).find(field => {
+        const recipientField = /^(?:to|recipient|recipients|recipient_email|attendees|invitees|participants|guests|guest_email)$/i.test(field);
+        // Calendar attendee fields are intentionally optional in provider
+        // schemas, but become required by the user's phrase "schedule it for
+        // everyone/the contacts". Gmail-style destination fields remain
+        // schema-required as before.
+        return recipientField && (required.has(field) || /^(?:attendees|invitees|participants|guests)$/i.test(field));
+      });
       if (!targetParam) return tool;
       const source = producers
         .filter(candidate => candidate.id !== tool.id)
@@ -1317,10 +1322,10 @@ Choose only connected names. Include EVERY app needed for every requested action
         fanOut: {
           sourceTaskId: source.id,
           targetParam,
-          valueType: /^(?:attendees|invitees|participants|guests)$/i.test(targetParam) ? 'email_object' : 'email',
-          itemTemplate: /^(?:attendees|invitees|participants|guests)$/i.test(targetParam)
-            ? { email: '{{value}}' }
-            : null,
+          // Connector schemas expose recipient fields as email strings. The
+          // native Google adapter converts Calendar strings to { email } only
+          // at the final Google API boundary.
+          valueType: 'email',
           deduplicate: true,
           maxItems: 100,
         },

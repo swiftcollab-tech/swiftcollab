@@ -1362,7 +1362,6 @@ class ExecutorV2 {
   }
 
   _materializeFanOutValue(value, spec = {}, index = 0, total = 0) {
-    const target = String(spec.targetParam || '').toLowerCase();
     if (spec.itemTemplate && typeof spec.itemTemplate === 'object') {
       return mapObjectDeep(spec.itemTemplate, item => {
         if (item === '{{value}}' || item === '__FANOUT_VALUE__') return value;
@@ -1374,7 +1373,7 @@ class ExecutorV2 {
     // Google Calendar/Zoom-style attendee fields generally expect objects,
     // while Gmail recipient fields generally expect a plain address. Keep the
     // conversion generic and driven by the target schema contract.
-    if (spec.valueType === 'email_object' || /^(attendees|invitees|participants|guests)$/.test(target)) {
+    if (spec.valueType === 'email_object') {
       return [{ email: value }];
     }
     return value;
