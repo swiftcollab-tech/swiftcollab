@@ -1245,7 +1245,18 @@ Choose only connected names. Include EVERY app needed for every requested action
         ...tool,
         params: {
           ...(tool.params || {}),
-          [recipientField]: emails.join(', '),
+          // Keep the schema satisfied while letting ExecutorV2 send one
+          // isolated request per address. Some Gmail/Composio actions reject
+          // comma-separated `To` headers even though native Gmail accepts them.
+          [recipientField]: '_inject_each',
+        },
+        fanOut: {
+          ...(tool.fanOut || {}),
+          values: emails,
+          targetParam: recipientField,
+          valueType: 'email',
+          deduplicate: true,
+          maxItems: 100,
         },
         metadata: {
           ...(tool.metadata || {}),

@@ -568,7 +568,8 @@ test('follow-up email requests bind recipients from the previous sheet artifact'
       metadata: { result: { results: [{ data: { values: [['A@Example.com'], ['a@example.com'], ['b@example.com']] } }] } },
     }],
   });
-  assert.equal(tools[0].params.to, 'a@example.com, b@example.com');
+  assert.equal(tools[0].params.to, '_inject_each');
+  assert.deepEqual(tools[0].fanOut.values, ['a@example.com', 'b@example.com']);
   assert.equal(tools[0].metadata.recipientCount, 2);
 });
 
@@ -597,6 +598,24 @@ test('executor extracts, deduplicates and executes one action per source email',
   }, 'entity', 'user', {}, {});
   assert.equal(result.success, true);
   assert.deepEqual(executed, ['one@example.com', 'two@example.com']);
+});
+
+test('executor fans out conversation recipients without a second provider read', async () => {
+  const executor = new ExecutorV2({ composio: {}, query: null });
+  const executed = [];
+  executor._executeStepWithRetry = async step => {
+    executed.push(step.params.to);
+    return { stepId: step.id, action: step.action, success: true, status: 'success' };
+  };
+  const result = await executor._executeFanOutStep({
+    id: 'mail',
+    type: 'tool',
+    action: 'GMAIL_SEND_EMAIL',
+    params: { to: '_inject_each', subject: 'Hello', body: 'Welcome' },
+    fanOut: { values: ['a@example.com', 'a@example.com', 'b@example.com'], targetParam: 'to', valueType: 'email' },
+  }, {}, 'entity', 'user', {}, {});
+  assert.equal(result.success, true);
+  assert.deepEqual(executed, ['a@example.com', 'b@example.com']);
 });
 
 test('retry context retains the failed action data-source dependency', () => {

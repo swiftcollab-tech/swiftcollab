@@ -1263,8 +1263,8 @@ class ExecutorV2 {
   async _executeFanOutStep(step, previousResults, entityId, userId, plan, options) {
     const startedAt = Date.now();
     const spec = step.fanOut || {};
-    const source = previousResults[spec.sourceTaskId];
-    if (!source?.success) {
+    const source = spec.sourceTaskId ? previousResults[spec.sourceTaskId] : null;
+    if (spec.sourceTaskId && !source?.success) {
       return {
         stepId: step.id,
         action: step.action,
@@ -1275,7 +1275,9 @@ class ExecutorV2 {
       };
     }
 
-    const values = this._extractFanOutValues(unwrapToolPayload(source.data), spec.valueType || "string");
+    const values = Array.isArray(spec.values)
+      ? this._extractFanOutValues(spec.values, spec.valueType || "string")
+      : this._extractFanOutValues(unwrapToolPayload(source.data), spec.valueType || "string");
     const unique = spec.deduplicate === false ? values : [...new Set(values)];
     const maxItems = Math.max(1, Number(spec.maxItems) || 100);
     if (unique.length === 0) {
