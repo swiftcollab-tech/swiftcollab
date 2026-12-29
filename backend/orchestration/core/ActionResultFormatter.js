@@ -70,6 +70,13 @@ function pickFirstArray(payload, paths = []) {
     return [];
 }
 
+function jiraBrowserUrl(value, issueKey) {
+    const raw = safeString(value, '').trim();
+    if (!raw || !issueKey) return raw || null;
+    const api = raw.match(/^(https?:\/\/[^/]+)\/rest\/api\/(?:2|3)\/issue\/[^/?#]+/i);
+    return api ? `${api[1]}/browse/${encodeURIComponent(issueKey)}` : raw;
+}
+
 function isSensitiveDisplayKey(key) {
     return /token|secret|password|authorization|cookie|api[_-]?key|access[_-]?token|refresh[_-]?token/i.test(safeString(key));
 }
@@ -765,8 +772,9 @@ class ActionResultFormatter {
             );
 
         const summary = firstNonEmpty(get(context, "params.summary"), get(payload, "fields.summary"), payload.summary, "Issue");
-        const url =
+        const rawUrl =
             firstNonEmpty(payload.browser_url, payload.url, payload.self, get(payload, "links.web"), null);
+        const url = jiraBrowserUrl(rawUrl, key);
 
         return {
             summary: `✅ Created Jira issue **${truncate(key, 40)}**`,
