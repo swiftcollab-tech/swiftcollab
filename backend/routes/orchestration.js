@@ -155,6 +155,10 @@ function initOrchestrationRoutes(assistantOrchestrator, authenticateToken, optio
         conversationHistory: priorMessages.map(item => ({
           role: item.role,
           text: item.content,
+          // Keep structured assistant results available for follow-up turns.
+          // ToolRouter uses this only for deterministic artifact binding; it
+          // does not send the full metadata blob to the model prompt.
+          metadata: item.metadata || null,
         })),
         userTimeZone: normalizeUserTimeZone(userTimeZone),
         onProgress: event => emit('progress', event),

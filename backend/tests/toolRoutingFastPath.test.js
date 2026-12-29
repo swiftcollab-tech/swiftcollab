@@ -554,6 +554,24 @@ test('typed recipient validation rejects instructions when no fan-out exists', (
   assert.ok(result.missing.some(item => item.field === 'to' && item.reason === 'invalid_typed_recipient'));
 });
 
+test('follow-up email requests bind recipients from the previous sheet artifact', () => {
+  const router = Object.create(ToolRouter.prototype);
+  const schemas = new Map([['GMAIL_SEND_EMAIL', {
+    parameters: { properties: { to: { type: 'string' }, body: { type: 'string' } }, required: ['to', 'body'] },
+  }]]);
+  const tools = router._applyConversationRecipientArtifacts([
+    { name: 'GMAIL_SEND_EMAIL', params: { to: 'all', body: 'Welcome to SwiftCollab' } },
+  ], schemas, 'send an email to all as you read from the spreadsheet above', {
+    conversationHistory: [{
+      role: 'assistant',
+      text: 'Google Sheets returned 3 results',
+      metadata: { result: { results: [{ data: { values: [['A@Example.com'], ['a@example.com'], ['b@example.com']] } }] } },
+    }],
+  });
+  assert.equal(tools[0].params.to, 'a@example.com, b@example.com');
+  assert.equal(tools[0].metadata.recipientCount, 2);
+});
+
 test('executor extracts, deduplicates and executes one action per source email', async () => {
   const executor = new ExecutorV2({ composio: {}, query: null });
   const recipients = executor._extractFanOutValues({ values: [

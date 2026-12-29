@@ -525,6 +525,7 @@ class ToolRouter {
       stageA,
     });
     stageB.tools = this._applyExplicitSourceReferences(stageB.tools, selectedSchemas, message);
+    stageB.tools = this._applyConversationRecipientArtifacts(stageB.tools, selectedSchemas, message, context);
 
     // 5) Apply schema-based injection targeting
     const toolsWithInjection = this._applySchemaBasedInjection(stageB.tools, selectedSchemas);
@@ -1170,6 +1171,88 @@ Choose only connected names. Include EVERY app needed for every requested action
       const params = { ...(tool.params || {}), spreadsheet_id: spreadsheetUrl };
       if (properties.range && !params.range) params.range = 'A:Z';
       return { ...tool, params };
+    });
+  }
+
+  /**
+   * Bind recipient references such as "send it to all of them" to the
+   * structured result of the immediately preceding read action. The UI text
+   * may only contain a friendly summary, while the assistant message metadata
+   * contains the provider result. Binding here keeps the LLM from putting a
+   * phrase like "all emails in the sheet" into a typed Gmail `to` header.
+   */
+  _applyConversationRecipientArtifacts(tools, selectedSchemas, message, context = {}) {
+    const text = String(message || '');
+    const refersToPriorCollection =
+      /\b(?:all|everyone|each|them|those|these)\b/i.test(text) &&
+      /\b(?:above|previous|sheet|spreadsheet|email|emails|recipient|recipients|read|listed|rows?)\b/i.test(text);
+    if (!refersToPriorCollection) return tools;
+
+    const emailPattern = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
+    const emails = [];
+    const seen = new Set();
+    const collect = value => {
+      if (value === null || value === undefined) return;
+      if (typeof value === 'string') {
+        for (const match of value.match(emailPattern) || []) {
+          const email = match.toLowerCase();
+          if (!seen.has(email)) {
+            seen.add(email);
+            emails.push(email);
+          }
+        }
+        return;
+      }
+      if (Array.isArray(value)) return value.forEach(collect);
+      if (typeof value === 'object') Object.values(value).forEach(collect);
+    };
+
+    const assistantTurns = (context.conversationHistory || [])
+      .slice(-12)
+      .filter(turn => String(turn?.role || '').toLowerCase() === 'assistant');
+    // Prefer the newest assistant artifact that looks like a sheet read. This
+    // prevents an older onboarding address from being reused when the user
+    // says "send to everyone in the spreadsheet above".
+    const sheetTurn = [...assistantTurns].reverse().find(turn =>
+      /GOOGLESHEETS_GET_VALUES|spreadsheet|google sheets|sheet\b|\bvalues\b/i.test(
+        `${turn?.text || turn?.content || turn?.message || ''} ${JSON.stringify(turn?.metadata || {})}`
+      )
+    );
+    const artifactTurn = sheetTurn || [...assistantTurns].reverse().find(turn =>
+      /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(
+        `${turn?.text || turn?.content || turn?.message || ''} ${JSON.stringify(turn?.metadata || {})}`
+      )
+    );
+    if (artifactTurn) {
+      collect(artifactTurn?.metadata);
+      collect(artifactTurn?.text || artifactTurn?.content || artifactTurn?.message);
+    }
+    if (emails.length === 0) return tools;
+
+    return (tools || []).map(tool => {
+      const action = String(tool.name || tool.composio_action || '').toUpperCase();
+      if (!/^GMAIL_(?:SEND_EMAIL|CREATE_EMAIL_DRAFT|REPLY_TO_THREAD)$/.test(action)) return tool;
+      const schema = selectedSchemas.get(tool.name)?.parameters;
+      const recipientField = Object.keys(schema?.properties || {})
+        .find(field => /^(?:to|recipient|recipients)$/i.test(field)) || 'to';
+      const current = tool.params?.[recipientField];
+      const currentText = Array.isArray(current) ? current.join(',') : String(current || '');
+      const currentEmails = currentText.match(emailPattern) || [];
+      // Explicit recipients in the current turn always win. Otherwise bind
+      // the complete, deduplicated list from the previous sheet result.
+      if (currentEmails.length > 0 && !/\b(?:all|everyone|each|them|those|these)\b/i.test(currentText)) return tool;
+      return {
+        ...tool,
+        params: {
+          ...(tool.params || {}),
+          [recipientField]: emails.join(', '),
+        },
+        metadata: {
+          ...(tool.metadata || {}),
+          recipientSource: 'conversation_artifact',
+          recipientCount: emails.length,
+        },
+      };
     });
   }
 
