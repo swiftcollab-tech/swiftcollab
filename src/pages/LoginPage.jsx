@@ -4,10 +4,11 @@ import { useAuth } from '../contexts/AuthContext';
 import { API_URL } from '../services/api';
 import { Eye, EyeOff, Mail, Lock, User, ArrowRight, Loader2 } from 'lucide-react';
 
-export default function LoginPage({ onSuccess }) {
+export default function LoginPage({ onSuccess, mode = 'login' }) {
   const { login, register, error: authError } = useAuth();
   const invitationToken = new URLSearchParams(window.location.search).get('token');
-  const [isLogin, setIsLogin] = useState(!invitationToken);
+  const invitationMode = Boolean(invitationToken);
+  const [isLogin, setIsLogin] = useState(mode !== 'signup' && !invitationMode);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -32,6 +33,10 @@ export default function LoginPage({ onSuccess }) {
       })
       .catch(err => setInvitationError(err.message));
   }, [invitationToken]);
+
+  useEffect(() => {
+    setIsLogin(mode !== 'signup' && !invitationMode);
+  }, [mode, invitationMode]);
 
   const handleChange = (e) => {
     setFormData({ ...formData, [e.target.name]: e.target.value });
@@ -122,29 +127,11 @@ export default function LoginPage({ onSuccess }) {
 
         {/* Card */}
         <div className="bg-gray-800/50 backdrop-blur-xl border border-gray-700/50 rounded-2xl p-8 shadow-2xl">
-          {/* Tabs */}
-          <div className="flex mb-8 bg-gray-900/50 rounded-lg p-1">
-            <button
-              onClick={() => setIsLogin(true)}
-              className={`flex-1 py-2 px-4 rounded-md text-sm font-medium transition-all ${
-                isLogin
-                  ? 'bg-blue-500 text-white'
-                  : 'text-gray-400 hover:text-white'
-              }`}
-            >
-              Sign In
-            </button>
-            <button
-              onClick={() => setIsLogin(false)}
-              className={`flex-1 py-2 px-4 rounded-md text-sm font-medium transition-all ${
-                !isLogin
-                  ? 'bg-blue-500 text-white'
-                  : 'text-gray-400 hover:text-white'
-              }`}
-            >
-              Sign Up
-            </button>
-          </div>
+          {!invitationToken && !isLogin && (
+            <div className="mb-5 p-3 bg-amber-500/10 border border-amber-500/30 rounded-lg text-amber-200 text-sm">
+              Account creation is invitation-only. Ask your organization owner for a SwiftCollab invitation link.
+            </div>
+          )}
 
           {/* Error message */}
           {(error || authError) && (
@@ -169,7 +156,7 @@ export default function LoginPage({ onSuccess }) {
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="space-y-4">
+          <form onSubmit={handleSubmit} className={`space-y-4 ${!isLogin && !invitationToken ? 'opacity-60' : ''}`}>
             {/* Name field (only for registration) */}
             {!isLogin && (
               <motion.div
@@ -270,7 +257,7 @@ export default function LoginPage({ onSuccess }) {
             {/* Forgot password link */}
             {isLogin && (
               <div className="text-right">
-                <button
+                  <button
                   type="button"
                   className="text-sm text-blue-400 hover:text-blue-300 transition-colors"
                 >
@@ -282,7 +269,7 @@ export default function LoginPage({ onSuccess }) {
             {/* Submit button */}
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || (!isLogin && !invitationToken)}
               className="w-full py-3 bg-blue-500 hover:bg-blue-600 disabled:bg-blue-500/50 text-white font-medium rounded-lg flex items-center justify-center gap-2 transition-all"
             >
               {loading ? (
@@ -295,6 +282,16 @@ export default function LoginPage({ onSuccess }) {
               )}
             </button>
           </form>
+
+          <div className="mt-5 text-center text-sm text-gray-400">
+            {isLogin ? (
+              <span>Have an invitation? Open the invitation link from your email.</span>
+            ) : invitationToken ? (
+              <a href="/login" className="text-blue-400 hover:underline">Already have an account? Sign in</a>
+            ) : (
+              <a href="/login" className="text-blue-400 hover:underline">Return to sign in</a>
+            )}
+          </div>
 
           {/* Divider */}
           <div className="mt-6 flex items-center gap-4">

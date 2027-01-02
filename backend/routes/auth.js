@@ -39,6 +39,16 @@ router.post('/register', async (req, res) => {
   try {
     const { email, password, name, invitationToken } = req.body;
 
+    // Public registration is disabled by default. New users must arrive through
+    // an organization invitation unless an operator explicitly enables the
+    // bootstrap/public-signup flag for a non-production environment.
+    const publicSignupEnabled = String(process.env.ALLOW_PUBLIC_SIGNUP || '').toLowerCase() === 'true';
+    if (!invitationToken && !publicSignupEnabled) {
+      return res.status(403).json({
+        error: 'Account creation is invitation-only. Ask your organization owner for an invitation link.',
+      });
+    }
+
     if (!email || !password) {
       return res.status(400).json({ error: 'Email and password are required' });
     }

@@ -3117,6 +3117,9 @@ function App({ initialWorkspace, onWorkspaceChange }) {
 // Wrapper component that checks authentication and loads workspace
 function AppWithAuth() {
   const { isAuthenticated, loading, user, logout, accessToken, organizations, activeOrganization, setActiveOrganization } = useAuth();
+  const authMode = window.location.pathname.replace(/\/+$/, '') === '/signup' || window.location.pathname.replace(/\/+$/, '') === '/accept-invitation'
+    ? 'signup'
+    : 'login';
   const [workspace, setWorkspace] = useState(null);
   const [workspaceLoading, setWorkspaceLoading] = useState(true);
   const [showInterviewScheduling, setShowInterviewScheduling] = useState(false);
@@ -3164,7 +3167,7 @@ function AppWithAuth() {
   }
 
   if (!isAuthenticated) {
-    return <LoginPage onSuccess={() => window.location.reload()} />;
+    return <LoginPage mode={authMode} onSuccess={() => window.location.reload()} />;
   }
 
   return (
