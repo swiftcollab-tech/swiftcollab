@@ -2460,6 +2460,12 @@ function App({ initialWorkspace, onWorkspaceChange }) {
           )}
         </AnimatePresence>
 
+        <footer className="pointer-events-auto absolute bottom-2 left-0 right-0 z-20 flex justify-center gap-4 text-xs text-white/50">
+          <a href="/privacy" className="hover:text-white hover:underline">Privacy Policy</a>
+          <a href="/terms" className="hover:text-white hover:underline">Terms of Service</a>
+          <a href="mailto:admin@swiftcollab.tech" className="hover:text-white hover:underline">Contact</a>
+        </footer>
+
         {/* Global Tooltip */}
         <AnimatePresence>
           {tooltip.visible && (

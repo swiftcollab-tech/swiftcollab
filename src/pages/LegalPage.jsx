@@ -51,7 +51,21 @@ const privacySections = [
     ),
   },
   {
-    title: '5. How we share information',
+    title: '5. Google API data and limited use',
+    body: (
+      <p>
+        When you connect Google services such as Gmail, Calendar, Drive, Sheets, or Docs, SwiftCollab
+        uses the permissions you approve to perform the specific workflow you request. Google data is
+        not sold, used for advertising, or used to create generalized advertising profiles. We do not
+        transfer Google data to an unrelated third party except when needed to provide a user-requested
+        feature, protect the Service, or comply with law. You can disconnect Google at any time from
+        SwiftCollab or revoke access in your Google Account security settings. Google API use is subject
+        to Google\'s API Services User Data Policy, including its Limited Use requirements.
+      </p>
+    ),
+  },
+  {
+    title: '6. How we share information',
     body: (
       <p>
         We share information only as needed with infrastructure, database, email, AI, monitoring, and
@@ -62,7 +76,7 @@ const privacySections = [
     ),
   },
   {
-    title: '6. Retention and deletion',
+    title: '7. Retention and deletion',
     body: (
       <p>
         We retain information while your account or organization uses the Service and for a reasonable
@@ -74,7 +88,7 @@ const privacySections = [
     ),
   },
   {
-    title: '7. Security',
+    title: '8. Security',
     body: (
       <p>
         We use reasonable administrative and technical safeguards, including access controls, encrypted
@@ -85,7 +99,7 @@ const privacySections = [
     ),
   },
   {
-    title: '8. Your choices and rights',
+    title: '9. Your choices and rights',
     body: (
       <p>
         Depending on your location, you may have rights to access, correct, delete, restrict, or obtain a
@@ -96,7 +110,7 @@ const privacySections = [
     ),
   },
   {
-    title: '9. International processing and children',
+    title: '10. International processing and children',
     body: (
       <p>
         Our providers may process information in countries other than yours. By using the Service, you
@@ -106,7 +120,7 @@ const privacySections = [
     ),
   },
   {
-    title: '10. Changes and contact',
+    title: '11. Changes and contact',
     body: (
       <p>
         We may update this policy as the Service evolves. We will revise the effective date and provide
